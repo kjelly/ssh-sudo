@@ -10,52 +10,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/spf13/cobra"
 	"golang.org/x/term"
 )
-
-const help = `ssh-sudo — OpenSSH with a memory-only sudo password agent
-
-Usage:
-  ssh-sudo [ssh options] destination [command [argument ...]]
-  ssh-sudo auth login  [ssh options] destination [--ttl 30m]
-  ssh-sudo auth unlock [ssh options] destination [--ttl 30m]
-  ssh-sudo auth login  --default [--ttl 30m]
-  ssh-sudo auth unlock --default [--ttl 30m]
-  ssh-sudo auth status
-  ssh-sudo auth lock [ssh options] destination
-  ssh-sudo auth lock --default
-  ssh-sudo auth lock --all
-  ssh-sudo auth forget [ssh options] destination
-  ssh-sudo auth forget --default
-  ssh-sudo auth stop
-  ssh-sudo --help
-
-login/unlock read a hidden password from /dev/tty. Default TTL: 15m (max 24h).
-Passwords are kept only in the local agent's memory. Expiry/lock destroys the
-cached password; unlock then requires entering it again. No keyring is used.
-
---default authorizes one password for ALL hosts/users without a host override.
-Host-specific credentials take priority. A locked/expired host override blocks
-the default until 'auth forget destination' removes it. 'auth lock --default'
-clears only the default; 'auth lock --all' clears every credential and override.
-
-Examples (run login/unlock yourself; coding agents only run SSH commands):
-  ssh-sudo auth login --default --ttl 30m
-  ssh-sudo auth login user@special-host --ttl 30m
-  ssh-sudo user@host 'sudo id'
-
-Uses system ssh, SSH config, host-key verification and SSH-agent authentication.
-Remote requirements: Linux/Unix, bash, python3, sudo, Unix socket forwarding.
-The remote PATH wrapper handles ordinary 'sudo' calls; absolute /usr/bin/sudo,
-PATH resets, login-shell startup files and nested SSH sessions bypass it.
-Interactive mode uses bash --norc -i. Transfer/tunnel-only SSH modes are rejected.
-The helper does not recognize MFA or distinguish sudo rootpw/targetpw policies.
-lock stops password delivery, not remote sudo timestamps or running commands.
-
-SSH_SUDO_RUNTIME_DIR: private local agent directory (must be owned by you, 0700).
-Trust boundary: your local UID, the remote account, and root. Code running as
-those users can access credentials. This tool does not restrict sudo commands.
-`
 
 func main() {
 	code, err := run(os.Args[1:])
@@ -66,28 +23,33 @@ func main() {
 }
 
 func run(args []string) (int, error) {
-	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {
-		fmt.Print(help)
-		fmt.Printf("\nruntime/secret protection: %t (build-time feature)\n", runtimeSecretSupported())
-		return 0, nil
-	}
-	if err := harden(); err != nil {
-		return 1, fmt.Errorf("cannot disable credential process dumps: %w", err)
-	}
-	if args[0] == "__agent" {
-		if len(args) != 2 {
-			return 1, errors.New("invalid agent invocation")
+	code := 0
+	root := newRootCommand(func(mode string, args []string) (err error) {
+		switch mode {
+		case "auth":
+			code, err = result(auth(args))
+		case "__agent":
+			code, err = result(serveAgent(args[0]))
+		default:
+			code, err = runClientMode(mode, args)
 		}
-		return result(serveAgent(args[1]))
+		return err
+	})
+	root.SetOut(os.Stdout)
+	root.SetErr(os.Stderr)
+	root.PersistentPreRunE = func(_ *cobra.Command, _ []string) error {
+		if err := harden(); err != nil {
+			code = 1
+			return fmt.Errorf("cannot disable credential process dumps: %w", err)
+		}
+		return nil
 	}
-	if args[0] == "auth" {
-		return result(auth(args[1:]))
+	root.SetArgs(routeCLIArgs(root, args))
+	err := root.Execute()
+	if err != nil && code == 0 {
+		code = 2
 	}
-	inv, err := parseSSH(args)
-	if err != nil {
-		return 2, err
-	}
-	return runSSH(inv)
+	return code, err
 }
 
 func result(err error) (int, error) {
@@ -113,7 +75,7 @@ func exitCode(err error) (int, error) {
 
 func auth(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: ssh-sudo auth login|unlock|status|lock|forget|stop")
+		return errors.New("usage: ssh-sudo auth login|unlock|status|lock|forget|stop|restart")
 	}
 	dir, err := runtimeDir()
 	if err != nil {
@@ -121,6 +83,15 @@ func auth(args []string) error {
 	}
 	action, rest := args[0], args[1:]
 	switch action {
+	case "restart":
+		if len(rest) != 0 {
+			return errors.New("auth restart does not accept arguments; it clears ALL grants")
+		}
+		if err := restartAgent(dir); err != nil {
+			return err
+		}
+		fmt.Printf("Password agent restarted with %s. All previous passwords and host overrides were cleared; run auth login again.\n", processVersion)
+		return nil
 	case "status", "stop":
 		if len(rest) != 0 {
 			return errors.New("unexpected auth arguments")
@@ -134,12 +105,25 @@ func auth(args []string) error {
 			return err
 		}
 		if action == "status" {
+			fmt.Printf("CLI: %s\n", processVersion)
+			if r.Agent != nil {
+				fmt.Printf("Agent: %s, PID %d, started %s\n", r.Agent.versionInfo, r.Agent.PID, r.Agent.StartedAt.Format(time.RFC3339))
+			} else {
+				fmt.Printf("Agent: unknown build (protocol %d)\n", r.Version)
+			}
+			if err := agentVersionError(r); err != nil {
+				fmt.Printf("Update required: %s\n", err)
+			}
 			if len(r.Grants) == 0 {
 				fmt.Println("No active grants.")
 			}
 			for _, g := range r.Grants {
 				if g.Blocked {
-					fmt.Printf("%s  blocked (locked or expired; default disabled)\n", g.Target)
+					if g.Target == defaultTarget {
+						fmt.Printf("%s  expired (password cleared)\n", targetLabel(g.Target))
+					} else {
+						fmt.Printf("%s  blocked (locked or expired; default disabled)\n", g.Target)
+					}
 				} else {
 					fmt.Printf("%s  expires %s\n", targetLabel(g.Target), g.Expires.Format(time.RFC3339))
 				}
@@ -149,6 +133,10 @@ func auth(args []string) error {
 		}
 		return nil
 	case "lock", "forget":
+		_, rest, err = parseAuthOptions(action, rest)
+		if err != nil {
+			return err
+		}
 		key := ""
 		if len(rest) != 1 || rest[0] != "--all" {
 			key, err = authTarget(rest)
@@ -175,7 +163,7 @@ func auth(args []string) error {
 		}
 		return nil
 	case "login", "unlock":
-		ttl, sshArgs, err := parseTTL(rest)
+		opts, sshArgs, err := parseAuthOptions(action, rest)
 		if err != nil {
 			return err
 		}
@@ -183,20 +171,15 @@ func auth(args []string) error {
 		if err != nil {
 			return err
 		}
-		return login(dir, key, ttl)
+		return login(dir, key, opts.TTL, opts.RestartAgent)
 	default:
 		return fmt.Errorf("unknown auth action %q", action)
 	}
 }
 
 func authTarget(args []string) (string, error) {
-	for _, arg := range args {
-		if arg == "--default" {
-			if len(args) != 1 {
-				return "", errors.New("--default cannot be combined with a destination or SSH options")
-			}
-			return defaultTarget, nil
-		}
+	if len(args) == 1 && args[0] == "--default" {
+		return defaultTarget, nil
 	}
 	inv, err := parseSSH(args)
 	if err != nil {
@@ -215,7 +198,7 @@ func targetLabel(target string) string {
 	return target
 }
 
-func login(dir, key string, ttl time.Duration) error {
+func login(dir, key string, ttl time.Duration, restart bool) error {
 	// Keep password entry separate from stdin so a pipe cannot supply a secret.
 	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
 	if err != nil {
@@ -225,7 +208,13 @@ func login(dir, key string, ttl time.Duration) error {
 	// Start the agent before entering secret mode, without putting process startup
 	// or its long-lived wait goroutine in the credential's temporary scope.
 	if err := ensureAgent(dir); err != nil {
-		return err
+		if !restart || errorKind(err, "") != "agent_version_mismatch" {
+			return err
+		}
+		if err := restartAgent(dir); err != nil {
+			return err
+		}
+		fmt.Fprintln(tty, "Agent replaced with this executable; ALL previous passwords and host overrides were cleared.")
 	}
 	withSecret(func() {
 		err = cachePassword(tty, dir, key, ttl)
@@ -254,26 +243,8 @@ func cachePassword(tty *os.File, dir, key string, ttl time.Duration) error {
 }
 
 func parseTTL(args []string) (time.Duration, []string, error) {
-	ttl := 15 * time.Minute
-	var out []string
-	seen := false
-	for i := 0; i < len(args); i++ {
-		if args[i] != "--ttl" {
-			out = append(out, args[i])
-			continue
-		}
-		if seen || i+1 == len(args) {
-			return 0, nil, errors.New("provide --ttl once, followed by a duration")
-		}
-		seen = true
-		i++
-		var err error
-		ttl, err = time.ParseDuration(args[i])
-		if err != nil || ttl <= 0 || ttl > 24*time.Hour {
-			return 0, nil, errors.New("TTL must be greater than zero and at most 24h")
-		}
-	}
-	return ttl, out, nil
+	opts, target, err := parseAuthOptions("login", args)
+	return opts.TTL, target, err
 }
 
 func uidString() string { return strconv.Itoa(os.Getuid()) }

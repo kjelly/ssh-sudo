@@ -13,11 +13,19 @@ import (
 )
 
 func buildCLI(t *testing.T) string {
+	return buildCLIVersion(t, "")
+}
+
+func buildCLIVersion(t *testing.T, version string) string {
 	t.Helper()
 	bin := filepath.Join(t.TempDir(), "ssh-sudo")
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, filepath.Join(runtime.GOROOT(), "bin", "go"), "build", "-buildvcs=false", "-race", "-o", bin, ".")
+	args := []string{"build", "-buildvcs=false", "-race", "-o", bin}
+	if version != "" {
+		args = append(args, "-ldflags", "-X main.version="+version)
+	}
+	cmd := exec.CommandContext(ctx, filepath.Join(runtime.GOROOT(), "bin", "go"), append(args, ".")...)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build CLI: %v\n%s", err, out)
 	}
@@ -37,11 +45,11 @@ func privateTestDir(t *testing.T) string {
 func testEnv(dir string) []string {
 	var env []string
 	for _, e := range os.Environ() {
-		if !strings.HasPrefix(e, "SSH_SUDO_RUNTIME_DIR=") && !strings.HasPrefix(e, "BASH_ENV=") && !strings.HasPrefix(e, "ENV=") {
+		if !strings.HasPrefix(e, "SSH_SUDO_RUNTIME_DIR=") && !strings.HasPrefix(e, "SSH_SUDO_AUDIT_DIR=") && !strings.HasPrefix(e, "BASH_ENV=") && !strings.HasPrefix(e, "ENV=") {
 			env = append(env, e)
 		}
 	}
-	return append(env, "SSH_SUDO_RUNTIME_DIR="+dir)
+	return append(env, "SSH_SUDO_RUNTIME_DIR="+dir, "SSH_SUDO_AUDIT_DIR="+filepath.Join(dir, "audit"))
 }
 
 func cliCommand(t *testing.T, bin string, env []string, input string, args ...string) (string, string, int) {
@@ -82,8 +90,13 @@ func TestCLIAndTerminal(t *testing.T) {
 	if err := os.WriteFile(config, []byte("Host fixture\n HostName 127.0.0.1\n User fixture\n Port 2222\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if out, _, code := cliCommand(t, bin, env, "", "--help"); code != 0 || !strings.Contains(out, "memory-only") {
-		t.Fatal("help failed")
+	for _, args := range [][]string{{"--help"}, {"ssh", "--help"}, {"exec", "--help"}, {"doctor", "--help"}, {"session", "--help"}, {"auth", "--help"}, {"auth", "login", "--help"}, {"help", "auth", "login"}} {
+		if out, stderr, code := cliCommand(t, bin, env, "", args...); code != 0 || !strings.Contains(out, "Usage:") || stderr != "" {
+			t.Fatalf("help %q failed: %d %s %s", args, code, out, stderr)
+		}
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Fatal("help must not start a password agent or create audit events")
 	}
 	for _, mode := range []string{"login", "interrupt", "terminate"} {
 		terminalDriver(t, bin, env, mode, config, "terminal-fixture-secret")

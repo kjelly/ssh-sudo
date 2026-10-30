@@ -10,7 +10,8 @@ try:
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
         s.settimeout(5)
         s.connect(os.environ["SSH_SUDO_SOCKET"])
-        s.sendall(json.dumps({"id": os.environ["SSH_SUDO_REQUEST_ID"]}).encode() + b"\n")
+        s.sendall(json.dumps({"id": os.environ["SSH_SUDO_REQUEST_ID"],
+                             "command_id": os.environ.get("SSH_SUDO_COMMAND_ID", "")}).encode() + b"\n")
         with s.makefile("rb") as f:
             line = f.readline(32769)
         if len(line) > 32768 or not line.endswith(b"\n"):

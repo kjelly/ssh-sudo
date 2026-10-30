@@ -1,10 +1,21 @@
-.PHONY: build build-secret test vet integration
+.PHONY: build build-secret test vet integration release-check release-build release-snapshot
+
+GORELEASER ?= goreleaser
 
 build:
 	go build -buildvcs=false -o ssh-sudo .
 
 build-secret:
 	GOEXPERIMENT=runtimesecret go build -buildvcs=false -o ssh-sudo .
+
+release-check:
+	$(GORELEASER) check
+
+release-build:
+	$(GORELEASER) build --snapshot --clean
+
+release-snapshot:
+	$(GORELEASER) release --snapshot --clean
 
 test:
 	go test -race ./...

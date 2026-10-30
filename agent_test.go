@@ -152,6 +152,25 @@ func TestVaultValidationAndConcurrency(t *testing.T) {
 	wg.Wait()
 }
 
+func TestAuthorizationMetadataAndErrorKinds(t *testing.T) {
+	v := newVault()
+	now := time.Now()
+	v.handle(request{Op: "login", Target: defaultTarget, Password: []byte("fixture"), TTL: int64(time.Second)}, now)
+	r := v.handle(request{Op: "inspect", Target: "user@host:22"}, now)
+	if r.Source != "default" || len(r.Password) != 0 || r.Error != "" {
+		t.Fatal("metadata inspection exposed a password or lost the source")
+	}
+	r = v.handle(request{Op: "get", Target: "user@host:22"}, now.Add(time.Second))
+	if r.ErrorType != "authorization_expired" || r.Source != "default" || len(r.Password) != 0 {
+		t.Fatal("default expiry was not classified correctly")
+	}
+	v.handle(request{Op: "lock", Target: "user@host:22"}, now)
+	r = v.handle(request{Op: "get", Target: "user@host:22"}, now)
+	if r.ErrorType != "authorization_blocked" || r.Source != "host" {
+		t.Fatal("host exclusion was not classified correctly")
+	}
+}
+
 func TestPrivateRuntimeDirectory(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.Chmod(dir, 0700); err != nil {

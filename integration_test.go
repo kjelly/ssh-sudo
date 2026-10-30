@@ -28,7 +28,8 @@ func fixtureCommand(t *testing.T, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-func TestRealSSHAndSudo(t *testing.T) {
+func newSSHFixture(t *testing.T) (string, []string, string, string) {
+	t.Helper()
 	if os.Getenv("SSH_SUDO_E2E") != "1" {
 		t.Skip("set SSH_SUDO_E2E=1 and build ssh-sudo-test:local from testdata/sshd")
 	}
@@ -41,7 +42,7 @@ func TestRealSSHAndSudo(t *testing.T) {
 	fixtureCommand(t, "ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key)
 	name := "ssh-sudo-e2e-" + fmt.Sprint(os.Getpid())
 	fixtureCommand(t, "docker", "run", "--detach", "--rm", "--name", name,
-		"--publish", "127.0.0.1::22", "ssh-sudo-test:local")
+		"--publish", "127.0.0.1::22", "ssh-sudo-test:local", "/usr/sbin/sshd", "-D", "-e", "-o", "LogLevel=VERBOSE")
 	t.Cleanup(func() { fixtureCommand(t, "docker", "rm", "-f", name) })
 	fixtureCommand(t, "docker", "cp", key+".pub", name+":/home/investigator/.ssh/authorized_keys")
 	fixtureCommand(t, "docker", "exec", name, "chown", "investigator:investigator", "/home/investigator/.ssh/authorized_keys")
@@ -75,6 +76,12 @@ func TestRealSSHAndSudo(t *testing.T) {
 			lastOutput = string(out)
 		}
 	}
+	return bin, env, config, name
+}
+
+func TestRealSSHAndSudo(t *testing.T) {
+	bin, env, config, name := newSSHFixture(t)
+	keys := filepath.Dir(config)
 	run := func(input, command string) (string, string, int) {
 		return cliCommand(t, bin, env, input, "-F", config, "fixture", command)
 	}

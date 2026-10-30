@@ -9,7 +9,8 @@ if not sudo or not shutil.which("bash"):
 os.mkdir(directory, 0o700)
 try:
     wrapper = WRAPPER_SOURCE.replace("REAL_SUDO_PLACEHOLDER", repr(os.path.realpath(sudo)))
-    for name, source in (("sudo", wrapper), ("askpass", ASKPASS_SOURCE)):
+    for name, source in (("sudo", wrapper), ("askpass", ASKPASS_SOURCE),
+                         ("runner", RUNNER_SOURCE), ("cancel", CANCEL_SOURCE)):
         path = os.path.join(directory, name)
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o700)
         with os.fdopen(fd, "w") as f:

@@ -43,6 +43,16 @@ func runtimeDir() (string, error) {
 }
 
 func checkPrivateDir(dir string) error {
+	if err := checkOwnedDir(dir); err != nil {
+		return err
+	}
+	if len(filepath.Join(dir, "bridge-0123456789abcdef.sock")) > 100 {
+		return errors.New("runtime directory path is too long for a Unix socket")
+	}
+	return nil
+}
+
+func checkOwnedDir(dir string) error {
 	info, err := os.Lstat(dir)
 	if err != nil {
 		return err
@@ -72,10 +82,6 @@ func checkPrivateDir(dir string) error {
 		} else {
 			break
 		}
-	}
-	// OpenSSH and Unix sockets have a small platform-dependent path limit.
-	if len(filepath.Join(dir, "bridge-0123456789abcdef.sock")) > 100 {
-		return errors.New("runtime directory path is too long for a Unix socket")
 	}
 	return nil
 }

@@ -36,9 +36,11 @@ try:
             finished = True
             break
     if not finished:
-        raise AssertionError("interactive SSH did not exit")
+        safe = bytes(transcript[-4000:]).replace(b"integration-fixture-only", b"<redacted>")
+        raise AssertionError("interactive SSH did not exit: " + repr(safe))
     if os.waitstatus_to_exitcode(status) != 0 or b"\r\n0\r\n" not in transcript:
-        raise AssertionError("interactive sudo failed")
+        safe = bytes(transcript[-4000:]).replace(b"integration-fixture-only", b"<redacted>")
+        raise AssertionError("interactive sudo failed: " + repr(safe))
     if not termios.tcgetattr(master)[3] & termios.ECHO:
         raise AssertionError("interactive SSH did not restore terminal echo")
 finally:
