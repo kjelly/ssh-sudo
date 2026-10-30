@@ -1,0 +1,27 @@
+name: test
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - go: '1.23.0'
+            experiment: ''
+          - go: '1.26.2'
+            experiment: runtimesecret
+    env:
+      GOEXPERIMENT: ${{ matrix.experiment }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ matrix.go }}
+      - run: go vet ./...
+      - run: go test -race ./...
+      - run: docker build -t ssh-sudo-test:local testdata/sshd
+      - run: SSH_SUDO_E2E=1 go test -race -tags=integration ./...
