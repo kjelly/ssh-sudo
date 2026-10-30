@@ -215,7 +215,11 @@ SSH config 的 Host 別名可以叫 `doctor`、`auth`、`exec`、`session`、`ss
 
 程式呼叫系統 `ssh`，沿用 SSH config、SSH agent、ProxyJump 與主機金鑰驗證。每次調查建立一個專用的 OpenSSH master，讓 helper 準備、forwarding、命令與清理共用同一條連線；`session` 更可讓多個命令共用該連線。master 關閉後不再保留連線。使用金鑰或 SSH agent 驗證；sudo 密碼不會用於 SSH 登入。
 
-遠端的隨機暫存目錄權限為 0700，只包含無密碼的 Python helper 與 Unix socket。PATH 中的 sudo wrapper 使用 sudo 原生 `-A`／`SUDO_ASKPASS` 機制，經專用 SSH socket forwarding 向本機索取密碼。密碼不經原本命令的 stdin；一般管線、二進位輸入、stdout、stderr 與退出碼都會保留。一般輸出即使含有假的 sudo 提示，也不會觸發提供密碼。
+遠端的隨機暫存目錄權限為 0700，包含無 sudo 密碼的 Python helper、Unix socket、執行狀態檔及指令憑證檔。PATH 中的 sudo wrapper 使用 sudo 原生 `-A`／`SUDO_ASKPASS` 機制，經專用 SSH socket forwarding 向本機索取密碼。密碼不經原本命令的 stdin；一般管線、二進位輸入、stdout、stderr 與退出碼都會保留。一般輸出即使含有假的 sudo 提示，也不會觸發提供密碼。
+
+密碼通道預設拒絕提供密碼。每次執行指令時，本機會產生 256-bit 隨機憑證，綁定該條連線、目標主機及指令 ID；遠端請求必須同時符合指令 ID 與憑證才會查詢密碼代理。憑證透過獨立的 SSH stdin 傳送，存放於上述遠端私有目錄中的 0600 `.grant` 暫存檔，不放入命令列或 SSH 除錯輸出；askpass 會讀取此檔案。同一指令可多次呼叫 sudo，但每個 sudo 請求 ID 只提供一次密碼，最多接受 4096 個不同 ID。
+
+指令結束後會撤銷憑證並嘗試刪除暫存檔；取消、指令逾時或上層 session 逾時後也會拒絕後續提供密碼。每次指令的密碼通道最多開放 15 分鐘，即使指令設定不逾時也一樣；實際密碼授權仍受 `auth login` 的 TTL 與 lock 限制。互動 shell 視為一條指令，15 分鐘後新的密碼請求會被拒絕，但 shell 與已執行的程序不會因此結束。session 等待下一條指令期間不提供密碼，上一條指令的憑證不能用於下一條指令。
 
 本機代理的目錄與 socket 權限分別為 0700／0600。預設使用 `$XDG_RUNTIME_DIR/ssh-sudo`，未設定時使用 `/tmp/ssh-sudo-<uid>`。可用 `SSH_SUDO_RUNTIME_DIR` 指定已存在父目錄中的絕對路徑。目錄不能是 symlink，也不能位於其他使用者可替換的路徑。該目錄只會有 socket、空的鎖檔及工作階段 socket。
 
@@ -223,7 +227,7 @@ SSH config 的 Host 別名可以叫 `doctor`、`auth`、`exec`、`session`、`ss
 
 啟用 `runtime/secret` 後，密碼輸入與傳送、代理的每次請求，以及每個密碼轉送 worker 都會明確進入獨立的 `secret.Do` 範圍。它在範圍結束時清除使用過的 stack／registers，並在 GC 判定無人引用後清除範圍內的 heap 配置。代理在 TTL 期間仍需持有密碼，因此繼續在到期、替換或 lock 時主動清除。這項機制不涵蓋遠端 Python、SSH／核心中的資料或 swap，也不會隔離同 UID 的程序。
 
-本機同 UID、遠端同帳號與 root 屬於信任範圍。它們可能取得或濫用密碼。授權期限控制後續密碼提供，不會終止已執行的 root 程序，也不會清除遠端 sudo 自己的驗證快取。允許哪些操作仍由 sudoers 決定。
+本機上以相同 UID 執行的程序、遠端上以 SSH 登入帳號執行的程序，以及兩端的 root 都屬於信任範圍。這與兩台主機的 UID 數字是否相同無關。它們可能取得或濫用密碼；指令憑證只能縮小通道的使用範圍，不能隔離同帳號程序，也不會驗證遠端實際執行的程式與參數。遠端同帳號或 root 仍可能讀取憑證檔並冒用有效請求，本機同 UID 程序也可能直接存取代理。授權期限控制後續密碼提供，不會終止已執行的 root 程序，也不會清除遠端 sudo 自己的驗證快取。允許哪些操作仍由 sudoers 決定。
 
 已知相容性限制：
 

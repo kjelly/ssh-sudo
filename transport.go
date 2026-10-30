@@ -30,6 +30,7 @@ type connection struct {
 	bridge       net.Listener
 	bridgeDone   chan struct{}
 	monitor      *bridgeMonitor
+	grant        bridgeGrant
 	audit        *auditLog
 	master       *exec.Cmd
 	masterDone   chan struct{}
@@ -73,7 +74,7 @@ func openConnection(parent context.Context, inv invocation, opts clientOptions, 
 	c.bridge = l
 	c.bridgeDone = make(chan struct{})
 	c.monitor = &bridgeMonitor{audit: audit}
-	go func() { serveBridge(l, dir, key, c.monitor); close(c.bridgeDone) }()
+	go func() { serveBridge(l, dir, key, &c.grant, c.monitor); close(c.bridgeDone) }()
 	failed := true
 	defer func() {
 		if failed {
@@ -238,6 +239,7 @@ func (c *connection) cancelRemote(id string) {
 
 func (c *connection) Close() {
 	c.closeOnce.Do(func() {
+		c.grant.revoke()
 		if c.master != nil && c.master.Process != nil {
 			if c.alive() {
 				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -300,6 +302,41 @@ func (c *connection) execute(parent context.Context, id, command, label string, 
 		ctx, cancel = context.WithTimeout(parent, timeout)
 	}
 	defer cancel()
+	token, err := c.grant.begin(ctx, id)
+	if err != nil {
+		r.ExitCode, r.ErrorType, r.Error = 125, "internal_error", "could not create command password grant"
+		return finish()
+	}
+	// Deliver the capability over a separate SSH stdin channel: never put it in
+	// argv, command text, or SSH verbose diagnostics. It contains no sudo password.
+	grantPath := c.remoteDir + "/" + id + ".grant"
+	defer func() {
+		c.grant.revoke()
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cleanupCancel()
+		_, _, _ = c.raw(cleanupCtx, "rm -f -- "+shellQuote(grantPath))
+	}()
+	stageCtx, stageCancel := context.WithTimeout(ctx, c.opts.ConnectTimeout)
+	stage := `import os,sys; fd=os.open(sys.argv[1],os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600); f=os.fdopen(fd,'wb'); f.write(sys.stdin.buffer.read(64)); f.close()`
+	var stageOut, stageDiag captureWriter
+	p := runManaged(stageCtx, c.slaveCommand("python3 -c "+shellQuote(stage)+" "+shellQuote(grantPath), false), strings.NewReader(token), &stageOut, &stageDiag, false)
+	stageCancel()
+	stageOut.erase()
+	stageDiag.erase()
+	if p.Code != 0 {
+		c.grant.revoke()
+		r.ExitCode, r.ErrorType, r.Error = 125, "password_grant_failed", "could not stage command password grant"
+		if ctx.Err() != nil {
+			r.TimedOut = errors.Is(ctx.Err(), context.DeadlineExceeded)
+			r.Canceled = !r.TimedOut
+			if r.TimedOut {
+				r.ExitCode, r.ErrorType, r.Error = 124, "execution_timeout", "remote command exceeded its execution timeout"
+			} else {
+				r.ExitCode, r.ErrorType, r.Error = 130, "canceled", "remote command was canceled"
+			}
+		}
+		return finish()
+	}
 	var out, diag captureWriter
 	defer out.erase()
 	defer diag.erase()
@@ -307,7 +344,8 @@ func (c *connection) execute(parent context.Context, id, command, label string, 
 		out.mirror, diag.mirror = os.Stdout, os.Stderr
 	}
 	remote := wrappedCommand(c.remoteDir, id, command, interactive)
-	p := runManaged(ctx, c.slaveCommand(remote, interactive), input, &out, &diag, interactive)
+	p = runManaged(ctx, c.slaveCommand(remote, interactive), input, &out, &diag, interactive)
+	c.grant.revoke()
 	r.ExitCode = p.Code
 	r.Stdout, r.StdoutBase64, r.StdoutTruncated = out.fields()
 	r.Stderr, r.StderrBase64, r.StderrTruncated = diag.fields()

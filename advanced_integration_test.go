@@ -106,6 +106,41 @@ func TestDoctorResultsAuditAndReuse(t *testing.T) {
 	if after-before != 1 {
 		t.Fatalf("session opened %d SSH connections, expected one", after-before)
 	}
+	// Keep a previous command's capability deliberately. It must not work in a
+	// later command on the same live SSH connection, even with its new ID.
+	saveGrant := `import json,os,stat
+d=os.path.dirname(os.environ['SSH_SUDO_SOCKET'])
+i=os.environ['SSH_SUDO_COMMAND_ID']
+p=os.path.join(d,i+'.grant')
+assert stat.S_IMODE(os.stat(p).st_mode)==0o600
+q={'id':'a'*32,'command_id':i,'token':open(p).read()}
+with open(os.path.join(d,'previous.json'),'w') as f: json.dump(q,f)
+`
+	reuseGrant := `import json,os,socket
+d=os.path.dirname(os.environ['SSH_SUDO_SOCKET'])
+q=json.load(open(os.path.join(d,'previous.json')))
+assert not os.path.exists(os.path.join(d,q['command_id']+'.grant'))
+for i in (q['command_id'],os.environ['SSH_SUDO_COMMAND_ID']):
+ q['command_id']=i
+ with socket.socket(socket.AF_UNIX) as s:
+  s.settimeout(3)
+  s.connect(os.environ['SSH_SUDO_SOCKET'])
+  s.sendall(json.dumps(q).encode()+b'\n')
+  r=json.loads(s.makefile('rb').readline())
+  assert r.get('error_type')=='password_grant_denied' and not r.get('password')
+print('old grant denied')
+`
+	input.Reset()
+	for _, q := range []sessionRequest{
+		{Command: "python3 -c " + shellQuote(saveGrant)},
+		{Command: "python3 -c " + shellQuote(reuseGrant) + " && sudo id -u"},
+	} {
+		json.NewEncoder(&input).Encode(q)
+	}
+	grantOut, grantStderr, grantCode := run(input.String(), "session", "-F", config, "fixture")
+	if grantCode != 0 || !strings.Contains(grantOut, `old grant denied\n0\n`) {
+		t.Fatalf("command grant isolation failed: %d %s %s", grantCode, grantOut, grantStderr)
+	}
 	log, err := os.ReadFile(filepath.Join(results[0].AuditPath, "events.jsonl"))
 	if err != nil {
 		t.Fatal(err)

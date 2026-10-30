@@ -33,6 +33,8 @@ pass through unchanged. Supported OpenSSH short options (-p, -i, -F, -J, -t,
 -o, etc.) are forwarded to OpenSSH. Use -t for interactive top/nvim commands.
 
 The default command timeout is 5m; interactive shells have no default timeout.
+Password delivery is scoped to the active command for at most 15m, including
+interactive shells; finishing or canceling the command revokes its grant.
 Timeouts request remote cancellation; privileged/detached processes may remain.
 Each investigation creates private events.jsonl audit logs. Passwords, stdin,
 outputs, free-form diagnostics and raw commands are excluded by default.

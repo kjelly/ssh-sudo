@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net"
 	"os"
@@ -213,14 +214,19 @@ func TestProtocolBoundsAndBridgeRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer l.Close()
-	go serveBridge(l, dir, "a")
+	grant := &bridgeGrant{}
+	token, err := grant.begin(context.Background(), "command")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go serveBridge(l, dir, "a", grant)
 	for i := 0; i < 2; i++ {
 		c, err := net.Dial("unix", path)
 		if err != nil {
 			t.Fatal(err)
 		}
 		c.SetDeadline(time.Now().Add(time.Second))
-		writeJSON(c, passwordRequest{ID: strings.Repeat("a", 32)})
+		writeJSON(c, passwordRequest{ID: strings.Repeat("a", 32), CommandID: "command", Token: token})
 		var r response
 		err = readJSON(c, &r)
 		c.Close()
