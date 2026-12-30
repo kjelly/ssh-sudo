@@ -34,7 +34,8 @@ func buildCLIVersion(t *testing.T, version string) string {
 
 func privateTestDir(t *testing.T) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "ssh-sudo-test-")
+	// macOS's default TMPDIR can leave too little room for Unix socket names.
+	dir, err := os.MkdirTemp("/tmp", "ssh-sudo-test-")
 	if err != nil {
 		t.Fatal(err)
 	}

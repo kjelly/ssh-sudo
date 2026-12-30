@@ -173,10 +173,12 @@ func TestAuthorizationMetadataAndErrorKinds(t *testing.T) {
 }
 
 func TestPrivateRuntimeDirectory(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.Chmod(dir, 0700); err != nil {
+	longTemp := filepath.Join(t.TempDir(), strings.Repeat("x", 100))
+	if err := os.Mkdir(longTemp, 0700); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("TMPDIR", longTemp)
+	dir := privateTestDir(t)
 	t.Setenv("SSH_SUDO_RUNTIME_DIR", dir)
 	if _, err := runtimeDir(); err != nil {
 		t.Fatal(err)
@@ -186,7 +188,7 @@ func TestPrivateRuntimeDirectory(t *testing.T) {
 		t.Fatal("accepted world-readable runtime directory")
 	}
 	os.Chmod(dir, 0700)
-	link := filepath.Join(t.TempDir(), "link")
+	link := filepath.Join(privateTestDir(t), "link")
 	if err := os.Symlink(dir, link); err != nil {
 		t.Fatal(err)
 	}
@@ -203,11 +205,7 @@ func TestProtocolBoundsAndBridgeRetry(t *testing.T) {
 	}
 	// This bridge has no agent. It must return an error, never an empty password,
 	// and must refuse an automatic retry even after the first request failed.
-	dir, err := os.MkdirTemp("", "ss-bridge-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(dir)
+	dir := privateTestDir(t)
 	path := filepath.Join(dir, "bridge.sock")
 	l, err := listenPrivate(path)
 	if err != nil {
